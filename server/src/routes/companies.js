@@ -3,13 +3,15 @@ const crypto = require('crypto');
 const supabase = require('../config/supabase');
 const requireAuth = require('../middleware/auth');
 const { requireMember, requireAdmin } = require('../middleware/companyAccess');
-const { encrypt, decrypt } = require('../utils/crypto');
+const { encryptForEnv, encryptManyForEnv, decryptForEnv, rotateEnvironmentKey, getKeyInfo } = require('../utils/envelope');
+const { enforceStepUp } = require('../utils/stepUp');
 const { sendInviteEmail } = require('../config/mailjet');
 const logger = require('../utils/logger');
 const { maskEmail, generateUniqueSlug } = require('../utils/helpers');
 const { logAuditEvent } = require('../utils/audit');
 const {
-  SECRET_CREATED, SECRET_UPDATED, SECRET_DELETED, SECRET_IMPORTED, SECRET_REVEALED, SECRET_SYNCED,
+  SECRET_CREATED, SECRET_UPDATED, SECRET_DELETED, SECRET_IMPORTED, SECRET_REVEALED, SECRET_SYNCED, SECRET_LISTED,
+  KEY_ROTATED, ENVIRONMENT_PROTECTION_CHANGED,
   PROJECT_CREATED, PROJECT_DELETED,
   COMPANY_CREATED, COMPANY_DELETED,
   INVITE_SENT, INVITE_REVOKED,
@@ -466,6 +468,26 @@ router.delete('/:companySlug/projects/:projectSlug', requireMember, async (req, 
 });
 
 // ---------- ENVIRONMENTS & VARIABLES ----------
+// Zero-knowledge environments: the server only stores ciphertext produced by the owner's browser.
+function checkZkWrite(env, userId, values) {
+  if (env.zk_owner_id !== userId) {
+    return { status: 403, error: 'Only the owner of this zero-knowledge environment can change its secrets' };
+  }
+  if (!values.every((v) => typeof v === 'string' && /^zk1:\d+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/.test(v))) {
+    return { status: 400, error: 'Zero-knowledge environments only accept values encrypted in your browser (zk1:...). The server never sees plaintext.' };
+  }
+  return null;
+}
+
+const listAuditSeen = new Map();
+function shouldAuditList(userId, envId) {
+  const k = `${userId}:${envId}`;
+  const last = listAuditSeen.get(k) || 0;
+  if (Date.now() - last < 60 * 1000) return false;
+  listAuditSeen.set(k, Date.now());
+  return true;
+}
+
 async function getCompanyEnvironment(companyId, projectSlug, envId) {
   const project = await getCompanyProject(companyId, projectSlug);
   if (!project) return null;
@@ -480,7 +502,7 @@ async function getCompanyEnvironment(companyId, projectSlug, envId) {
 }
 
 router.post('/:companySlug/projects/:projectSlug/environments', requireMember, async (req, res) => {
-  const { name } = req.body;
+  const { name, zero_knowledge, wrappedDek } = req.body;
   const companyId = req.companyId;
   const { projectSlug } = req.params;
   logger.info({ userId: req.user.userId, companyId, projectSlug, envName: name }, 'Creating environment');
@@ -494,9 +516,25 @@ router.post('/:companySlug/projects/:projectSlug/environments', requireMember, a
     return res.status(400).json({ error: 'Environment name is required' });
   }
 
+  let zk = false;
+  if (zero_knowledge === true) {
+    if (typeof wrappedDek !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(wrappedDek) || wrappedDek.length > 2048) {
+      return res.status(400).json({ error: 'wrappedDek is required for a zero-knowledge environment' });
+    }
+    const { data: vault } = await supabase.from('vault_keys').select('user_id').eq('user_id', req.user.userId).maybeSingle();
+    if (!vault) return res.status(400).json({ error: 'Set up your zero-knowledge vault first (Settings)' });
+    zk = true;
+  }
+
   const { data, error } = await supabase
     .from('environments')
-    .insert({ project_id: project.id, name: name.trim().toLowerCase() })
+    .insert({
+      project_id: project.id,
+      name: name.trim().toLowerCase(),
+      is_protected: zk || ['production', 'prod'].includes(name.trim().toLowerCase()),
+      is_zero_knowledge: zk,
+      zk_owner_id: zk ? req.user.userId : null,
+    })
     .select()
     .single();
 
@@ -508,6 +546,16 @@ router.post('/:companySlug/projects/:projectSlug/environments', requireMember, a
     return res.status(500).json({ error: error.message });
   }
 
+  if (zk) {
+    const { error: keyErr } = await supabase
+      .from('zk_environment_keys')
+      .insert({ environment_id: data.id, key_version: 1, wrapped_dek: wrappedDek, is_active: true });
+    if (keyErr) {
+      await supabase.from('environments').delete().eq('id', data.id);
+      return res.status(500).json({ error: keyErr.message });
+    }
+  }
+
   // AUDIT: Environment created
   logAuditEvent({
     actorId: req.user.userId,
@@ -517,6 +565,7 @@ router.post('/:companySlug/projects/:projectSlug/environments', requireMember, a
     metadata: {
       name: data.name,
       project: project.id,
+      zeroKnowledge: zk,
       companyId,
     },
     req,
@@ -559,6 +608,8 @@ router.get('/:companySlug/projects/:projectSlug/environments/:envId/variables', 
     return res.status(404).json({ error: 'Environment not found' });
   }
 
+  if (await enforceStepUp(req, res, { env, action: 'view_variables', companyId })) return;
+
   const { data, error } = await supabase
     .from('env_variables')
     .select('*')
@@ -570,15 +621,64 @@ router.get('/:companySlug/projects/:projectSlug/environments/:envId/variables', 
     return res.status(500).json({ error: error.message });
   }
 
-  const variables = data.map((v) => ({
-    id: v.id,
-    key: v.key,
-    value: decrypt(v.value_encrypted),
-    is_secret: v.is_secret,
-    updated_at: v.updated_at,
-  }));
+  if (env.is_zero_knowledge) {
+    const isOwner = env.zk_owner_id === req.user.userId;
+    let keys = [];
+    if (isOwner) {
+      const { data: keyRows } = await supabase
+        .from('zk_environment_keys')
+        .select('key_version, wrapped_dek, is_active')
+        .eq('environment_id', env.id);
+      keys = (keyRows || []).filter((k) => k.wrapped_dek);
+    }
+    if (shouldAuditList(req.user.userId, env.id)) {
+      logAuditEvent({
+        actorId: req.user.userId,
+        action: SECRET_LISTED,
+        resourceType: 'environment',
+        resourceId: env.id,
+        metadata: { environment: env.id, environmentName: env.name, count: data.length, zeroKnowledge: true, companyId },
+        req,
+      });
+    }
+    return res.json({
+      variables: data.map((v) => ({
+        id: v.id,
+        key: v.key,
+        value: isOwner ? v.value_encrypted : null,
+        locked: !isOwner,
+        is_secret: v.is_secret,
+        updated_at: v.updated_at,
+      })),
+      environment: { id: env.id, name: env.name, is_protected: !!env.is_protected, is_zero_knowledge: true },
+      zk: { owner: isOwner, keys },
+    });
+  }
 
-  res.json({ variables });
+  const variables = [];
+  for (const v of data) {
+    variables.push({
+      id: v.id,
+      key: v.key,
+      value: await decryptForEnv(env.id, v.value_encrypted),
+      is_secret: v.is_secret,
+      updated_at: v.updated_at,
+    });
+  }
+
+  // AUDIT: listing decrypted values is a read (throttled so page refreshes don't flood the chain)
+  if (shouldAuditList(req.user.userId, env.id)) {
+    logAuditEvent({
+      actorId: req.user.userId,
+      action: SECRET_LISTED,
+      resourceType: 'environment',
+      resourceId: env.id,
+      metadata: { environment: env.id, environmentName: env.name, count: variables.length, companyId },
+      req,
+    });
+  }
+
+  res.json({ variables, environment: { id: env.id, name: env.name, is_protected: !!env.is_protected } });
 });
 
 router.post('/:companySlug/projects/:projectSlug/environments/:envId/variables', requireMember, async (req, res) => {
@@ -596,7 +696,18 @@ router.post('/:companySlug/projects/:projectSlug/environments/:envId/variables',
     return res.status(400).json({ error: 'Both key and value are required' });
   }
 
-  const value_encrypted = encrypt(value);
+  if (await enforceStepUp(req, res, { env, action: 'write_variable', companyId })) return;
+
+  let value_encrypted;
+  let key_version;
+  if (env.is_zero_knowledge) {
+    const zkErr = checkZkWrite(env, req.user.userId, [value]);
+    if (zkErr) return res.status(zkErr.status).json({ error: zkErr.error });
+    value_encrypted = value;
+    key_version = Number(String(value).split(':')[1]) || 1;
+  } else {
+    ({ value_encrypted, key_version } = await encryptForEnv(env.id, value));
+  }
   const { data, error } = await supabase
     .from('env_variables')
     .upsert(
@@ -604,6 +715,7 @@ router.post('/:companySlug/projects/:projectSlug/environments/:envId/variables',
         environment_id: env.id,
         key: key.trim(),
         value_encrypted,
+        key_version,
         is_secret: is_secret !== false,
         updated_at: new Date().toISOString(),
       },
@@ -626,6 +738,7 @@ router.post('/:companySlug/projects/:projectSlug/environments/:envId/variables',
     metadata: {
       key,
       environment: envId,
+      environmentName: env.name,
       is_secret: data.is_secret,
       companyId,
     },
@@ -646,6 +759,8 @@ router.delete('/:companySlug/projects/:projectSlug/environments/:envId/variables
   if (!env) {
     return res.status(404).json({ error: 'Environment not found' });
   }
+
+  if (await enforceStepUp(req, res, { env, action: 'delete_variable', companyId })) return;
 
   // Fetch the key before deletion for audit metadata
   const { data: variable, error: fetchError } = await supabase
@@ -677,6 +792,7 @@ router.delete('/:companySlug/projects/:projectSlug/environments/:envId/variables
     metadata: {
       key,
       environment: envId,
+      environmentName: env.name,
       companyId,
     },
     req,
@@ -705,10 +821,21 @@ router.post('/:companySlug/projects/:projectSlug/environments/:envId/variables/b
     return res.status(400).json({ error: 'No valid KEY=VALUE pairs found' });
   }
 
-  const rows = valid.map((v) => ({
+  if (await enforceStepUp(req, res, { env, action: 'bulk_import', companyId })) return;
+
+  let sealed;
+  if (env.is_zero_knowledge) {
+    const zkErr = checkZkWrite(env, req.user.userId, valid.map((v) => v.value));
+    if (zkErr) return res.status(zkErr.status).json({ error: zkErr.error });
+    sealed = { values: valid.map((v) => v.value), key_version: Number(String(valid[0].value).split(':')[1]) || 1 };
+  } else {
+    sealed = await encryptManyForEnv(env.id, valid.map((v) => v.value));
+  }
+  const rows = valid.map((v, i) => ({
     environment_id: env.id,
     key: v.key.trim(),
-    value_encrypted: encrypt(v.value),
+    value_encrypted: sealed.values[i],
+    key_version: sealed.key_version,
     is_secret: v.is_secret !== false,
     updated_at: new Date().toISOString(),
   }));
@@ -741,6 +868,7 @@ router.post('/:companySlug/projects/:projectSlug/environments/:envId/variables/b
     metadata: {
       count: resultVariables.length,
       keys: resultVariables.map(v => v.key),
+      environmentName: env.name,
       companyId,
     },
     req,
@@ -760,13 +888,17 @@ async function getDecryptedVariablesForEnv(envId) {
     .select('*')
     .eq('environment_id', envId);
   if (error) throw new Error(error.message);
-  return data.map((v) => ({
-    id: v.id,
-    key: v.key,
-    value: decrypt(v.value_encrypted),
-    is_secret: v.is_secret,
-    updated_at: v.updated_at,
-  }));
+  const out = [];
+  for (const v of data) {
+    out.push({
+      id: v.id,
+      key: v.key,
+      value: await decryptForEnv(envId, v.value_encrypted),
+      is_secret: v.is_secret,
+      updated_at: v.updated_at,
+    });
+  }
+  return out;
 }
 
 function classifyDiff(sourceVar, targetVar) {
@@ -802,6 +934,10 @@ router.get('/:companySlug/projects/:projectSlug/compare', requireMember, async (
   const targetEnv = await getCompanyEnvironment(companyId, projectSlug, target);
   if (!sourceEnv || !targetEnv) {
     return res.status(404).json({ error: 'Environment not found' });
+  }
+
+  if (sourceEnv.is_zero_knowledge || targetEnv.is_zero_knowledge) {
+    return res.status(400).json({ error: 'Zero-knowledge environments cannot be compared on the server (it cannot read them).' });
   }
 
   let sourceVars, targetVars;
@@ -906,14 +1042,17 @@ router.post('/:companySlug/projects/:projectSlug/compare/reveal', requireMember,
     return res.status(404).json({ error: 'Variable not found' });
   }
 
-  const value = decrypt(variable.value_encrypted);
+  if (env.is_zero_knowledge) return res.status(400).json({ error: 'Zero-knowledge secrets are revealed in your browser, not on the server.' });
+  if (await enforceStepUp(req, res, { env, action: 'reveal_variable', companyId })) return;
+
+  const value = await decryptForEnv(env.id, variable.value_encrypted);
 
   logAuditEvent({
     actorId: req.user.userId,
     action: SECRET_REVEALED,
     resourceType: 'secret',
     resourceId: variable.id,
-    metadata: { key: variable.key, environment: env.id, companyId, context: 'compare' },
+    metadata: { key: variable.key, environment: env.id, environmentName: env.name, companyId, context: 'compare' },
     req,
   });
 
@@ -959,10 +1098,22 @@ router.post('/:companySlug/projects/:projectSlug/compare/sync', requireMember, a
     return res.status(400).json({ error: `These keys no longer exist in the source environment: ${missing.join(', ')}` });
   }
 
-  const rows = sourceRows.map((r) => ({
+  if (sourceEnv.is_zero_knowledge || targetEnv.is_zero_knowledge) {
+    return res.status(400).json({ error: 'Zero-knowledge environments cannot be synced on the server.' });
+  }
+
+  // Sync touches plaintext of the source and writes into the target: gate if either is protected.
+  if (await enforceStepUp(req, res, { env: sourceEnv.is_protected ? sourceEnv : targetEnv, action: 'sync_variables', companyId })) return;
+
+  // Re-encrypt under the TARGET environment's own data key (ciphertext is bound to its environment).
+  const plain = [];
+  for (const r of sourceRows) plain.push(await decryptForEnv(sourceEnv.id, r.value_encrypted));
+  const sealed = await encryptManyForEnv(targetEnv.id, plain);
+  const rows = sourceRows.map((r, i) => ({
     environment_id: targetEnv.id,
     key: r.key,
-    value_encrypted: r.value_encrypted,
+    value_encrypted: sealed.values[i],
+    key_version: sealed.key_version,
     is_secret: r.is_secret,
     updated_at: new Date().toISOString(),
   }));
@@ -982,11 +1133,154 @@ router.post('/:companySlug/projects/:projectSlug/compare/sync', requireMember, a
     action: SECRET_SYNCED,
     resourceType: 'environment',
     resourceId: targetEnv.id,
-    metadata: { sourceEnv: sourceEnv.id, targetEnv: targetEnv.id, keys, count: keys.length, companyId },
+    metadata: { sourceEnv: sourceEnv.id, targetEnv: targetEnv.id, environmentName: targetEnv.name, keys, count: keys.length, companyId },
     req,
   });
 
   res.status(200).json({ synced: keys.length });
+});
+
+// PATCH .../environments/:envId  { is_protected }  (admin) - toggle step-up protection
+router.patch('/:companySlug/projects/:projectSlug/environments/:envId', requireMember, requireAdmin, async (req, res) => {
+  const { is_protected } = req.body;
+  const companyId = req.companyId;
+  const { projectSlug, envId } = req.params;
+  if (typeof is_protected !== 'boolean') {
+    return res.status(400).json({ error: 'is_protected must be true or false' });
+  }
+  const env = await getCompanyEnvironment(companyId, projectSlug, envId);
+  if (!env) return res.status(404).json({ error: 'Environment not found' });
+
+  // Removing protection is itself a security downgrade: require step-up.
+  if (!is_protected && env.is_protected) {
+    if (await enforceStepUp(req, res, { env, action: 'unprotect_environment', always: true, companyId })) return;
+  }
+
+  const { data, error } = await supabase
+    .from('environments')
+    .update({ is_protected })
+    .eq('id', env.id)
+    .select()
+    .single();
+  if (error) return res.status(500).json({ error: error.message });
+
+  logAuditEvent({
+    actorId: req.user.userId,
+    action: ENVIRONMENT_PROTECTION_CHANGED,
+    resourceType: 'environment',
+    resourceId: env.id,
+    metadata: { environmentName: env.name, is_protected, companyId },
+    req,
+  });
+  res.json({ environment: data });
+});
+
+// POST .../environments/:envId/rotate-key  (admin, always step-up) - rotate the environment's data key
+router.post('/:companySlug/projects/:projectSlug/environments/:envId/rotate-key', requireMember, requireAdmin, async (req, res) => {
+  const companyId = req.companyId;
+  const { projectSlug, envId } = req.params;
+  const env = await getCompanyEnvironment(companyId, projectSlug, envId);
+  if (!env) return res.status(404).json({ error: 'Environment not found' });
+
+  if (env.is_zero_knowledge) return res.status(400).json({ error: 'Zero-knowledge environments are rotated from your browser (zk-rotate).' });
+  if (await enforceStepUp(req, res, { env, action: 'rotate_key', always: true, companyId })) return;
+
+  try {
+    const result = await rotateEnvironmentKey(env.id);
+    logAuditEvent({
+      actorId: req.user.userId,
+      action: KEY_ROTATED,
+      resourceType: 'environment',
+      resourceId: env.id,
+      metadata: {
+        environmentName: env.name,
+        oldVersion: result.oldVersion,
+        newVersion: result.newVersion,
+        reencrypted: result.reencrypted,
+        companyId,
+      },
+      req,
+    });
+    res.json(result);
+  } catch (err) {
+    logger.error({ userId: req.user.userId, envId: env.id, error: err.message }, 'Key rotation failed');
+    res.status(500).json({ error: 'Key rotation failed: ' + err.message });
+  }
+});
+
+// GET .../environments/:envId/keys - key versions (metadata only, never key material)
+router.get('/:companySlug/projects/:projectSlug/environments/:envId/keys', requireMember, async (req, res) => {
+  const env = await getCompanyEnvironment(req.companyId, req.params.projectSlug, req.params.envId);
+  if (!env) return res.status(404).json({ error: 'Environment not found' });
+  try {
+    res.json({ environment: env.name, is_protected: !!env.is_protected, keys: await getKeyInfo(env.id) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST .../environments/:envId/zk-rotate { wrappedDek, variables: [{ id, value }] }
+// The OWNER's browser decrypts everything, generates a new data key, re-encrypts, and sends only ciphertext.
+router.post('/:companySlug/projects/:projectSlug/environments/:envId/zk-rotate', requireMember, async (req, res) => {
+  const companyId = req.companyId;
+  const { projectSlug, envId } = req.params;
+  const { wrappedDek, variables } = req.body;
+  const env = await getCompanyEnvironment(companyId, projectSlug, envId);
+  if (!env) return res.status(404).json({ error: 'Environment not found' });
+  if (!env.is_zero_knowledge) return res.status(400).json({ error: 'Not a zero-knowledge environment' });
+  if (env.zk_owner_id !== req.user.userId) return res.status(403).json({ error: 'Only the owner can rotate this environment' });
+  if (await enforceStepUp(req, res, { env, action: 'rotate_key', always: true, companyId })) return;
+  if (typeof wrappedDek !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(wrappedDek) || !Array.isArray(variables)) {
+    return res.status(400).json({ error: 'wrappedDek and variables are required' });
+  }
+  const zkErr = checkZkWrite(env, req.user.userId, variables.map((v) => v.value));
+  if (zkErr) return res.status(zkErr.status).json({ error: zkErr.error });
+
+  const { data: keyRows } = await supabase.from('zk_environment_keys').select('key_version, is_active').eq('environment_id', env.id);
+  const oldVersion = Math.max(0, ...(keyRows || []).map((k) => k.key_version));
+  const newVersion = oldVersion + 1;
+  const sentVersion = Number(String(variables[0]?.value || '').split(':')[1] || newVersion);
+  if (variables.length && sentVersion !== newVersion) {
+    return res.status(400).json({ error: `Ciphertext must use key version ${newVersion}` });
+  }
+
+  const { data: existing } = await supabase.from('env_variables').select('id').eq('environment_id', env.id);
+  const ids = new Set((existing || []).map((v) => v.id));
+  if (variables.length !== ids.size || !variables.every((v) => ids.has(v.id))) {
+    return res.status(400).json({ error: 'Rotation must include every variable in the environment' });
+  }
+
+  const { error: insErr } = await supabase
+    .from('zk_environment_keys')
+    .insert({ environment_id: env.id, key_version: newVersion, wrapped_dek: wrappedDek, is_active: false });
+  if (insErr) return res.status(500).json({ error: insErr.message });
+
+  for (const v of variables) {
+    const { error } = await supabase
+      .from('env_variables')
+      .update({ value_encrypted: v.value, key_version: newVersion, updated_at: new Date().toISOString() })
+      .eq('id', v.id)
+      .eq('environment_id', env.id);
+    if (error) return res.status(500).json({ error: 'Rotation aborted: ' + error.message });
+  }
+
+  await supabase.from('zk_environment_keys').update({ is_active: false }).eq('environment_id', env.id).eq('is_active', true);
+  await supabase.from('zk_environment_keys').update({ is_active: true }).eq('environment_id', env.id).eq('key_version', newVersion);
+  await supabase
+    .from('zk_environment_keys')
+    .update({ wrapped_dek: null })
+    .eq('environment_id', env.id)
+    .eq('key_version', oldVersion);
+
+  logAuditEvent({
+    actorId: req.user.userId,
+    action: KEY_ROTATED,
+    resourceType: 'environment',
+    resourceId: env.id,
+    metadata: { environmentName: env.name, oldVersion, newVersion, reencrypted: variables.length, zeroKnowledge: true, companyId },
+    req,
+  });
+  res.json({ oldVersion, newVersion, reencrypted: variables.length });
 });
 
 module.exports = router;

@@ -3,6 +3,8 @@ const crypto = require('crypto');
 const supabase = require('../config/supabase');
 const requireAuth = require('../middleware/auth');
 const { encrypt, decrypt } = require('../utils/crypto');
+const { decryptForEnv } = require('../utils/envelope');
+const { enforceStepUp } = require('../utils/stepUp');
 const logger = require('../utils/logger');
 const { logAuditEvent } = require('../utils/audit');
 const { SHARE_LINK_CREATED, SHARE_LINK_ACCESSED } = require('../constants/auditActions');
@@ -76,7 +78,7 @@ async function getEnvironmentWithAccess(companyId, projectId, envId, userId) {
 }
 
 router.post('/share', requireAuth, async (req, res) => {
-  const { companyId, projectId, environmentId, expiryMinutes = 60, variableKeys } = req.body;
+  const { companyId, projectId, environmentId, expiryMinutes = 60, variableKeys, e2e } = req.body;
   const userId = req.user.userId;
 
   logger.info({ userId, companyId, projectId, environmentId, expiryMinutes, variableKeys }, 'Generating share link');
@@ -109,6 +111,49 @@ router.post('/share', requireAuth, async (req, res) => {
     return res.status(403).json({ error: 'You do not have access to this environment' });
   }
 
+  // Sharing exposes plaintext outside the vault: protected environments need step-up.
+  if (await enforceStepUp(req, res, { env, action: 'share_variables', companyId: resolvedCompanyId })) return;
+
+  // ---- Client-side encrypted share (zero-knowledge): the browser already encrypted the
+  // payload with a random key that lives only in the URL #fragment, which browsers never
+  // send to servers. We store ciphertext we cannot read.
+  if (e2e && typeof e2e.ciphertext === 'string' && typeof e2e.iv === 'string') {
+    if (e2e.ciphertext.length > 256 * 1024) {
+      return res.status(413).json({ error: 'Payload too large' });
+    }
+    const e2eToken = crypto.randomBytes(32).toString('hex');
+    const { error: e2eErr } = await supabase.from('shared_links').insert({
+      token: e2eToken,
+      encrypted_data: `e2e:${e2e.iv}:${e2e.ciphertext}`,
+      expires_at: new Date(Date.now() + expiryMinutes * 60 * 1000).toISOString(),
+      viewed: false,
+    });
+    if (e2eErr) {
+      logger.error({ userId, envId: env.id, error: e2eErr.message }, 'Failed to store e2e shared link');
+      return res.status(500).json({ error: e2eErr.message });
+    }
+    logAuditEvent({
+      actorId: userId,
+      action: SHARE_LINK_CREATED,
+      resourceType: 'environment',
+      resourceId: env.id,
+      metadata: {
+        mode: 'client-side-encrypted',
+        variableKeys: variableKeys || 'all',
+        expiryMinutes,
+        token: e2eToken.substring(0, 8) + '...',
+        environmentName: env.name,
+        companyId: resolvedCompanyId,
+      },
+      req,
+    });
+    return res.status(201).json({ token: e2eToken, e2e: true });
+  }
+
+  if (env.is_zero_knowledge) {
+    return res.status(400).json({ error: 'Zero-knowledge secrets can only be shared with a browser-encrypted link.' });
+  }
+
   let query = supabase
     .from('env_variables')
     .select('key, value_encrypted, is_secret')
@@ -129,11 +174,14 @@ router.post('/share', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'No variables to share' });
   }
 
-  const decryptedVars = variables.map(v => ({
-    key: v.key,
-    value: decrypt(v.value_encrypted),
-    is_secret: v.is_secret,
-  }));
+  const decryptedVars = [];
+  for (const v of variables) {
+    decryptedVars.push({
+      key: v.key,
+      value: await decryptForEnv(env.id, v.value_encrypted),
+      is_secret: v.is_secret,
+    });
+  }
 
   const payload = JSON.stringify(decryptedVars);
   const encryptedPayload = encrypt(payload);
@@ -169,7 +217,8 @@ router.post('/share', requireAuth, async (req, res) => {
       variableKeys: variableKeys || 'all',
       expiryMinutes,
       token: token.substring(0, 8) + '...',
-      companyId: resolvedCompanyId, 
+      environmentName: env.name,
+      companyId: resolvedCompanyId,
     },
     req,
   });
@@ -204,10 +253,33 @@ router.get('/share/:token', async (req, res) => {
     return res.status(410).json({ error: 'This link has already been viewed' });
   }
 
-  await supabase
+  // Atomic claim: only ONE request can flip viewed false -> true, so two simultaneous
+  // opens of the same link can never both receive the secret.
+  const { data: claimed, error: claimErr } = await supabase
     .from('shared_links')
     .update({ viewed: true })
-    .eq('id', link.id);
+    .eq('id', link.id)
+    .eq('viewed', false)
+    .select('id');
+  if (claimErr || !claimed || claimed.length === 0) {
+    return res.status(410).json({ error: 'This link has already been viewed' });
+  }
+
+  // Client-side encrypted link: hand back the ciphertext; only the URL fragment can decrypt it.
+  if (typeof link.encrypted_data === 'string' && link.encrypted_data.startsWith('e2e:')) {
+    const [, iv, ciphertext] = link.encrypted_data.split(':');
+    logAuditEvent({
+      actorId: null,
+      action: SHARE_LINK_ACCESSED,
+      resourceType: 'share_link',
+      resourceId: link.id,
+      metadata: { token: token.substring(0, 8) + '...', mode: 'client-side-encrypted' },
+      req,
+    });
+    // The ciphertext is deleted immediately: one-time means one-time, even for the database.
+    await supabase.from('shared_links').update({ encrypted_data: 'e2e:consumed' }).eq('id', link.id);
+    return res.json({ e2e: true, iv, ciphertext });
+  }
 
   let decrypted;
   try {

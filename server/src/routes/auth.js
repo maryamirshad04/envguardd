@@ -125,6 +125,9 @@ async function createDefaultCompany(userId) {
 // --- SIGNUP ---
 router.post('/signup', async (req, res) => {
   const { email, password } = req.body;
+  if ((email !== undefined && typeof email !== 'string') || (password !== undefined && typeof password !== 'string')) {
+    return res.status(400).json({ error: 'Invalid input' });
+  }
   const maskedEmail = maskEmail(email);
   logger.info({ email: maskedEmail }, `Signup attempt for ${maskedEmail}`);
 
@@ -151,13 +154,20 @@ router.post('/signup', async (req, res) => {
   const password_hash = await bcrypt.hash(password, 10);
   const { data: user, error } = await supabase
     .from('users')
-    .insert({ email, password_hash, email_verified: false })
+    .insert({ email, password_hash, email_verified: process.env.SKIP_EMAIL_VERIFICATION === 'true' })
     .select('id, email')
     .single();
 
   if (error) {
     logger.error({ email: maskedEmail, error: error.message }, 'Signup Supabase insert error');
     return res.status(500).json({ error: error.message });
+  }
+
+  // Local/dev mode without Mailjet: account is already verified, no email needed.
+  if (process.env.SKIP_EMAIL_VERIFICATION === 'true') {
+    await createDefaultCompany(user.id);
+    logAuditEvent({ actorId: user.id, action: SIGNUP, resourceType: 'user', resourceId: user.id, req });
+    return res.status(201).json({ message: 'Account created. You can log in now.', email: user.email });
   }
 
   // generate verification token
@@ -298,6 +308,9 @@ router.post('/resend-verification', async (req, res) => {
 // --- LOGIN ---
 router.post('/login', async (req, res) => {
   const { email, password } = req.body;
+  if ((email !== undefined && typeof email !== 'string') || (password !== undefined && typeof password !== 'string')) {
+    return res.status(400).json({ error: 'Invalid input' });
+  }
   const maskedEmail = maskEmail(email);
   logger.info({ email: maskedEmail }, `Login attempt for ${maskedEmail}`);
 
@@ -857,6 +870,9 @@ router.post('/passkey/register/options', requireAuth, async (req, res) => {
       userVerification: 'preferred',
     },
   });
+
+  // Ask the authenticator to enable the PRF (hmac-secret) extension so this passkey can unlock the zero-knowledge vault.
+  options.extensions = { ...(options.extensions || {}), prf: {} };
 
   try {
     await saveWebauthnChallenge(options.challenge, req.user.userId, 'registration');
