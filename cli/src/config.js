@@ -75,7 +75,21 @@ function setSelectedEnvironmentName(name) {
   updateConfig({ selectedEnvironmentName: name });
 }
 
+function getStepUpToken() {
+  const config = readConfig();
+  if (config.stepUpToken && config.stepUpExpiresAt && Date.now() < config.stepUpExpiresAt) {
+    return config.stepUpToken;
+  }
+  return null;
+}
+
+function setStepUpToken(token, expiresInSeconds) {
+  updateConfig({ stepUpToken: token, stepUpExpiresAt: Date.now() + expiresInSeconds * 1000 });
+}
+
 module.exports = {
+  getStepUpToken,
+  setStepUpToken,
   readConfig,
   writeConfig,
   updateConfig,

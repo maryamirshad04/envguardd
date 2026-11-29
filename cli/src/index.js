@@ -65,6 +65,31 @@ environment
   .description('Show selected environment')
   .action(require('./commands/environment/current'));
 
+environment
+  .command('rotate-key [name]')
+  .description('Rotate the data-encryption key of an environment (re-encrypts all its variables)')
+  .action(require('./commands/environment/rotate-key'));
+environment
+  .command('protect <name>')
+  .description('Require step-up authentication to access this environment')
+  .action(require('./commands/environment/protect').protect);
+environment
+  .command('unprotect <name>')
+  .description('Remove step-up protection from this environment')
+  .action(require('./commands/environment/protect').unprotect);
+
+// Audit
+const audit = program.command('audit').description('Audit log tools');
+audit
+  .command('verify')
+  .description('Recompute the audit log hash chain locally and detect tampering')
+  .action(require('./commands/audit/verify'));
+
+program
+  .command('stepup')
+  .description('Re-authenticate (TOTP or password) for sensitive actions; valid for 5 minutes')
+  .action(require('./commands/stepup'));
+
 // Variable 
 const variable = program.command('variable').description('Manage environment variables');
 variable
