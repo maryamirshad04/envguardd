@@ -119,7 +119,7 @@ sequenceDiagram
     S-->>W: values
     S->>S: append audit entry (hash chain)
     S-)AI: event metadata only (who, when, env, IP)
-    AI--)S: risk score; anomalous → flag user
+    AI--)S: risk score, anomalous → flag user
     Note over S: Flagged users must step up again, even on development
 ```
 
