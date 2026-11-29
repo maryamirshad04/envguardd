@@ -250,3 +250,100 @@ create table if not exists webauthn_challenges (
   created_at timestamptz not null default now()
 );
 create index if not exists webauthn_challenges_challenge_idx on webauthn_challenges(challenge);
+
+-- =====================================================================
+-- ZERO-KNOWLEDGE / HARDENING MIGRATION  (run once in the Supabase SQL editor)
+-- =====================================================================
+
+-- 1) Hash-chained, append-only audit log ------------------------------
+ALTER TABLE audit_logs
+  ADD COLUMN IF NOT EXISTS chain_id   TEXT,
+  ADD COLUMN IF NOT EXISTS seq        BIGINT,
+  ADD COLUMN IF NOT EXISTS prev_hash  TEXT,
+  ADD COLUMN IF NOT EXISTS entry_hash TEXT;
+
+-- Deleting a user must NOT rewrite history (that would break the hash), so drop the FK.
+ALTER TABLE audit_logs DROP CONSTRAINT IF EXISTS audit_logs_actor_id_fkey;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_audit_chain_seq ON audit_logs(chain_id, seq);
+
+-- Enforce append-only even against the service-role key (RLS does not apply to it).
+CREATE OR REPLACE FUNCTION audit_logs_block_mutation() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_logs is append-only (% blocked)', TG_OP;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_audit_logs_no_update ON audit_logs;
+CREATE TRIGGER trg_audit_logs_no_update BEFORE UPDATE OR DELETE ON audit_logs
+  FOR EACH ROW EXECUTE FUNCTION audit_logs_block_mutation();
+
+-- 2) Envelope encryption: one data key (DEK) per environment -----------
+CREATE TABLE IF NOT EXISTS environment_keys (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  environment_id UUID NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  key_version    INT  NOT NULL,
+  wrapped_dek    TEXT,                       -- NULL once retired (crypto-shredded)
+  is_active      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  retired_at     TIMESTAMPTZ,
+  UNIQUE (environment_id, key_version)
+);
+CREATE INDEX IF NOT EXISTS idx_environment_keys_env ON environment_keys(environment_id);
+ALTER TABLE environment_keys ENABLE ROW LEVEL SECURITY;   -- no policies: service role only
+
+ALTER TABLE env_variables ADD COLUMN IF NOT EXISTS key_version INT NOT NULL DEFAULT 0; -- 0 = legacy global key
+
+-- 3) Protected environments (step-up required) -------------------------
+ALTER TABLE environments ADD COLUMN IF NOT EXISTS is_protected BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE environments SET is_protected = TRUE WHERE lower(name) IN ('production', 'prod');
+
+-- 4) Anomaly flags raised by the Isolation Forest ----------------------
+CREATE TABLE IF NOT EXISTS anomaly_flags (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  company_id     UUID,
+  audit_chain_id TEXT,
+  audit_seq      BIGINT,
+  risk_score     NUMERIC,
+  anomaly_score  NUMERIC,
+  factors        JSONB,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at     TIMESTAMPTZ NOT NULL,
+  resolved_at    TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_anomaly_flags_user ON anomaly_flags(user_id, resolved_at, expires_at);
+ALTER TABLE anomaly_flags ENABLE ROW LEVEL SECURITY;
+
+
+-- =====================================================================
+-- ZERO-KNOWLEDGE VAULT (passkey PRF / password-wrapped keys)
+-- =====================================================================
+CREATE TABLE IF NOT EXISTS vault_keys (
+  user_id           UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  kind              TEXT NOT NULL CHECK (kind IN ('prf', 'password')),
+  credential_id     TEXT,
+  kdf_salt          TEXT NOT NULL,
+  kdf_iterations    INT,
+  wrapped_vault_key TEXT NOT NULL,       -- AES-GCM(KEK, VaultKey); useless without the authenticator/password
+  created_at        TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE vault_keys ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE environments
+  ADD COLUMN IF NOT EXISTS is_zero_knowledge BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS zk_owner_id UUID REFERENCES users(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS zk_environment_keys (
+  id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  environment_id UUID NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+  key_version    INT  NOT NULL,
+  wrapped_dek    TEXT,                   -- AES-GCM(VaultKey, DEK) made in the browser; NULL once retired
+  is_active      BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (environment_id, key_version)
+);
+ALTER TABLE zk_environment_keys ENABLE ROW LEVEL SECURITY;
+
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+NOTIFY pgrst, 'reload schema';
