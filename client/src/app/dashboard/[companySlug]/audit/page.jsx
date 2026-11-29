@@ -23,10 +23,13 @@ const ACTION_GROUPS = {
   COMPANY: 'Company',
   PROJECT: 'Projects',
   TWO_FACTOR: '2FA',
+  STEP_UP: 'Step-up',
+  ANOMALY: 'Anomaly',
+  KEY: 'Key rotation',
 };
 
 function actionTone(action = '') {
-  if (action.includes('DELETED') || action.includes('FAILED') || action.includes('REVOKED')) return 'alert';
+  if (action.includes('ANOMALY') || action.includes('DELETED') || action.includes('FAILED') || action.includes('REVOKED')) return 'alert';
   if (action.includes('CREATED') || action.includes('SUCCESS') || action.includes('ACCEPTED') || action.includes('ENABLED')) return 'signal';
   return 'mist';
 }
@@ -53,6 +56,20 @@ export default function AuditPage() {
   const [q, setQ] = useState('');
   const [groupFilter, setGroupFilter] = useState('all');
   const [page, setPage] = useState(1);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyResult, setVerifyResult] = useState(null);
+
+  async function handleVerify() {
+    setVerifying(true);
+    setVerifyResult(null);
+    try {
+      setVerifyResult(await api.audit.verify(companySlug));
+    } catch (err) {
+      setVerifyResult({ valid: false, reason: err.message });
+    } finally {
+      setVerifying(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -136,8 +153,25 @@ export default function AuditPage() {
       <p className="mt-4 font-mono text-xs uppercase tracking-wider text-signal">Security</p>
       <h1 data-tour="audit-heading" className="mt-2 text-2xl font-semibold text-paper">Audit Logs</h1>
       <p className="mt-1 text-md text-mist">
-        Immutable record of security-relevant activity for this team &middot; {total} total
+        Tamper-evident (hash-chained) record of security-relevant activity for this team &middot; {total} total
       </p>
+
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button
+          onClick={handleVerify}
+          disabled={verifying}
+          className="rounded-sm border border-line px-3 py-1.5 text-xs text-mist hover:border-signal/40 hover:text-paper disabled:opacity-50"
+        >
+          {verifying ? 'Verifying…' : 'Verify log integrity'}
+        </button>
+        {verifyResult && (
+          <span className={`text-xs ${verifyResult.valid ? 'text-signal' : 'text-alert'}`}>
+            {verifyResult.valid
+              ? `✔ Chain intact: ${verifyResult.checked} entries verified`
+              : `✖ Tampering detected${verifyResult.brokenAt ? ` at entry ${verifyResult.brokenAt}` : ''}: ${verifyResult.reason}`}
+          </span>
+        )}
+      </div>
 
       <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div data-tour="audit-search" className="flex-1">

@@ -6,6 +6,7 @@ import { ProjectSkeleton } from '@/components/Skeleton';
 import Alert from '@/components/Alert';
 import { useProject } from '@/hooks/useProject';
 import EnvironmentSection from '@/components/Project/EnvironmentSection';
+import EnvSecurityPanel from '@/components/Project/EnvSecurityPanel';
 import VariableSection from '@/components/Project/VariableSection';
 import ShareModal from '@/components/Project/ShareModal';
 import OnboardingTour from '@/components/Onboarding/OnboardingTour';
@@ -42,6 +43,8 @@ export default function ProjectDetailPage() {
     addEnvOpen,
     setAddEnvOpen,
     newEnvName,
+    newEnvZk,
+    setNewEnvZk,
     setNewEnvName,
     addEnvSubmitting,
     handleAddEnvironment,
@@ -144,12 +147,16 @@ export default function ProjectDetailPage() {
         addEnvOpen={addEnvOpen}
         setAddEnvOpen={setAddEnvOpen}
         newEnvName={newEnvName}
+        newEnvZk={newEnvZk}
+        setNewEnvZk={setNewEnvZk}
         setNewEnvName={setNewEnvName}
         addEnvSubmitting={addEnvSubmitting}
         handleAddEnvironment={handleAddEnvironment}
         error={error}
         setError={setError}
       />
+
+      <EnvSecurityPanel companySlug={companySlug} projectSlug={projectSlug} env={environments.find((e) => e.id === activeEnvId)} />
 
       {error && <Alert variant="error" className="mt-4">{error}</Alert>}
       {notice && <Alert variant="success" className="mt-4">{notice}</Alert>}

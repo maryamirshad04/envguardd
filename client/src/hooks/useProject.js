@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { encryptJson } from '@/lib/e2eCrypto';
 import { parseEnvText, toEnvFormat, toCsvFormat, downloadText } from '@/lib/projectUtils';
 
 const VARS_PAGE_SIZE = 10;
@@ -27,6 +28,7 @@ export function useProject(companyId, projectId) {
   // Modal states
   const [addEnvOpen, setAddEnvOpen] = useState(false);
   const [newEnvName, setNewEnvName] = useState('');
+  const [newEnvZk, setNewEnvZk] = useState(false);
   const [addEnvSubmitting, setAddEnvSubmitting] = useState(false);
 
   const [addVarOpen, setAddVarOpen] = useState(false);
@@ -158,10 +160,12 @@ export function useProject(companyId, projectId) {
       const { environment } = await api.companies.projects.createEnvironment(
         companyId,
         projectId,
-        newEnvName.trim()
+        newEnvName.trim(),
+        { zeroKnowledge: newEnvZk }
       );
       setEnvironments((prev) => [...prev, environment]);
       setNewEnvName('');
+      setNewEnvZk(false);
       setAddEnvOpen(false);
       await handleSwitchEnv(environment.id);
     } catch (err) {
@@ -332,8 +336,20 @@ export function useProject(companyId, projectId) {
     setGeneratingLink(true);
     try {
       const variableKeys = shareAll ? null : selectedKeys;
-      const res = await api.share.create(companyId, projectId, activeEnvId, minutes, variableKeys);
-      setShareLink(res.url);
+      // Encrypt in the browser: the server stores ciphertext only. The key goes in the
+      // URL #fragment, which is never sent to any server.
+      const toShare = variables
+        .filter((v) => shareAll || selectedKeys.includes(v.key))
+        .map((v) => ({ key: v.key, value: v.value, is_secret: v.is_secret }));
+      if (toShare.length === 0) {
+        throw new Error('No variables to share');
+      }
+      const sealed = await encryptJson(toShare);
+      const res = await api.share.create(companyId, projectId, activeEnvId, minutes, variableKeys, {
+        iv: sealed.iv,
+        ciphertext: sealed.ciphertext,
+      });
+      setShareLink(`${window.location.origin}/share/${res.token}#k=${sealed.key}`);
       setShareExpiryOpen(false);
       setShareCopied(false);
       setShowShareModal(true);
@@ -382,6 +398,8 @@ export function useProject(companyId, projectId) {
     addEnvOpen,
     setAddEnvOpen,
     newEnvName,
+    newEnvZk,
+    setNewEnvZk,
     setNewEnvName,
     addEnvSubmitting,
     handleAddEnvironment,

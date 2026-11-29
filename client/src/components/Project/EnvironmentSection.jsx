@@ -12,6 +12,8 @@ export default function EnvironmentSection({
   setAddEnvOpen,
   newEnvName,
   setNewEnvName,
+  newEnvZk,
+  setNewEnvZk,
   addEnvSubmitting,
   handleAddEnvironment,
   error,
@@ -34,6 +36,7 @@ export default function EnvironmentSection({
             <span className="truncate font-mono text-xs uppercase tracking-wide text-paper">
               {env.name}
             </span>
+            {env.is_zero_knowledge && <span title="Zero-knowledge: encrypted in your browser" className="ml-auto text-[10px]">🔐</span>}
           </button>
         ))}
         <button
@@ -58,6 +61,18 @@ export default function EnvironmentSection({
             placeholder="e.g. qa"
             className="w-full rounded-sm border border-line bg-ink px-3 py-2 text-sm text-paper outline-none focus:border-signal"
           />
+          <label className="flex items-start gap-2 text-xs text-mist">
+            <input
+              type="checkbox"
+              checked={!!newEnvZk}
+              onChange={(e) => setNewEnvZk(e.target.checked)}
+              className="mt-0.5 accent-signal"
+            />
+            <span>
+              <span className="text-paper">Zero-knowledge</span>: secrets are encrypted in your browser with a key bound to your passkey.
+              The server (and anyone who steals the database) can never read them. Only you can open this environment.
+            </span>
+          </label>
           <button
             disabled={addEnvSubmitting}
             className="flex w-full items-center justify-center gap-2 rounded-sm bg-signal px-4 py-2 text-sm font-medium text-ink hover:bg-signal/90 disabled:opacity-60"

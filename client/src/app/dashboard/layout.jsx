@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { DashboardContext } from '@/lib/DashboardContext';
 import DashboardNavbar from '@/components/DashboardNavbar';
+import StepUpProvider from '@/components/StepUpProvider';
+import VaultProvider from '@/components/VaultProvider';
 
 export default function DashboardLayout({ children }) {
   const router = useRouter();
@@ -61,8 +63,12 @@ export default function DashboardLayout({ children }) {
   return (
     <DashboardContext.Provider value={{ user, companies, refreshCompanies, logout }}>
       <div className="min-h-screen bg-ink">
-        <DashboardNavbar />
-        {children}
+        <StepUpProvider>
+          <VaultProvider>
+            <DashboardNavbar />
+            {children}
+          </VaultProvider>
+        </StepUpProvider>
       </div>
     </DashboardContext.Provider>
   );

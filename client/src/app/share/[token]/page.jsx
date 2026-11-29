@@ -5,6 +5,7 @@ import { useParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import Spinner from '@/components/Spinner';
 import Alert from '@/components/Alert';
+import { decryptJson } from '@/lib/e2eCrypto';
 
 export default function SharedViewPage() {
   const { token } = useParams();
@@ -24,7 +25,14 @@ export default function SharedViewPage() {
     async function fetchShared() {
       try {
         const data = await api.share.get(token);
-        setVariables(data.variables || []);
+        if (data.e2e) {
+          // Zero-knowledge link: the decryption key is in the URL fragment only.
+          const key = new URLSearchParams(window.location.hash.slice(1)).get('k');
+          if (!key) throw new Error('This link is missing its decryption key (the part after #).');
+          setVariables(await decryptJson({ key, iv: data.iv, ciphertext: data.ciphertext }));
+        } else {
+          setVariables(data.variables || []);
+        }
       } catch (err) {
         setError(err.message || 'Failed to load shared data');
       } finally {

@@ -19,6 +19,10 @@ jest.mock('@/lib/api', () => ({
   },
 }));
 
+jest.mock('@/components/VaultProvider', () => ({ __esModule: true, default: ({ children }) => <>{children}</> }));
+
+jest.mock('@/components/StepUpProvider', () => ({ __esModule: true, default: ({ children }) => <>{children}</> }));
+
 jest.mock('@/components/DashboardNavbar', () => {
   return function MockDashboardNavbar() {
     return <div data-testid="dashboard-navbar">Navbar</div>;
