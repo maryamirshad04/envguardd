@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 640" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker>
+    <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ecfccb"/><stop offset="1" stop-color="#d9f99d"/></linearGradient>
+  </defs>
+  <rect width="1100" height="640" fill="#f8fafc"/>
+  <text x="550" y="38" text-anchor="middle" font-size="24" font-weight="700" fill="#0f172a">EnvGuard: System Architecture</text>
+  <text x="550" y="60" text-anchor="middle" font-size="13" fill="#64748b">Zero-knowledge secrets manager: the server stores ciphertext it cannot read</text>
+
+  <!-- TRUST ZONE: user device -->
+  <rect x="20" y="80" width="400" height="420" rx="14" fill="url(#g1)" stroke="#65a30d" stroke-width="2"/>
+  <text x="40" y="106" font-size="15" font-weight="700" fill="#365314">TRUSTED: your device (browser / CLI)</text>
+  <rect x="45" y="125" width="170" height="70" rx="8" fill="#fff" stroke="#65a30d"/>
+  <text x="130" y="152" text-anchor="middle" font-size="14" font-weight="600">Next.js web app</text>
+  <text x="130" y="172" text-anchor="middle" font-size="11" fill="#475569">React · Tailwind</text>
+  <rect x="235" y="125" width="165" height="70" rx="8" fill="#fff" stroke="#65a30d"/>
+  <text x="317" y="152" text-anchor="middle" font-size="14" font-weight="600">envguard CLI</text>
+  <text x="317" y="172" text-anchor="middle" font-size="11" fill="#475569">audit verify · rotate-key</text>
+  <rect x="45" y="215" width="355" height="115" rx="8" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+  <text x="222" y="240" text-anchor="middle" font-size="14" font-weight="700" fill="#166534">Web Crypto vault (in-memory only)</text>
+  <text x="222" y="262" text-anchor="middle" font-size="12" fill="#334155">Passkey PRF → KEK → Vault Key → env DEK → values</text>
+  <text x="222" y="282" text-anchor="middle" font-size="12" fill="#334155">AES-256-GCM · HKDF · PBKDF2 (fallback)</text>
+  <text x="222" y="302" text-anchor="middle" font-size="12" fill="#334155">One-time share links: key lives in URL #fragment</text>
+  <rect x="45" y="350" width="170" height="64" rx="8" fill="#fff" stroke="#65a30d"/>
+  <text x="130" y="377" text-anchor="middle" font-size="14" font-weight="600">Hardware authenticator</text>
+  <text x="130" y="396" text-anchor="middle" font-size="11" fill="#475569">WebAuthn passkey · PRF</text>
+  <rect x="235" y="350" width="165" height="64" rx="8" fill="#fff" stroke="#65a30d"/>
+  <text x="317" y="377" text-anchor="middle" font-size="14" font-weight="600">Local audit verifier</text>
+  <text x="317" y="396" text-anchor="middle" font-size="11" fill="#475569">recomputes every hash</text>
+  <text x="222" y="450" text-anchor="middle" font-size="12" fill="#365314">Plaintext secrets exist ONLY here</text>
+  <text x="222" y="470" text-anchor="middle" font-size="12" fill="#365314">(for zero-knowledge environments)</text>
+
+  <!-- TRUST ZONE: server -->
+  <rect x="450" y="80" width="330" height="420" rx="14" fill="#fff7ed" stroke="#ea580c" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="470" y="106" font-size="15" font-weight="700" fill="#9a3412">UNTRUSTED for secrets: API server</text>
+  <rect x="470" y="125" width="290" height="62" rx="8" fill="#fff" stroke="#ea580c"/>
+  <text x="615" y="150" text-anchor="middle" font-size="14" font-weight="600">Express API (Node.js)</text>
+  <text x="615" y="170" text-anchor="middle" font-size="11" fill="#475569">JWT · helmet · rate limits · RBAC</text>
+  <rect x="470" y="200" width="140" height="64" rx="8" fill="#fff" stroke="#ea580c"/>
+  <text x="540" y="226" text-anchor="middle" font-size="13" font-weight="600">Step-up auth</text>
+  <text x="540" y="246" text-anchor="middle" font-size="11" fill="#475569">passkey · TOTP · password</text>
+  <rect x="620" y="200" width="140" height="64" rx="8" fill="#fff" stroke="#ea580c"/>
+  <text x="690" y="226" text-anchor="middle" font-size="13" font-weight="600">Envelope crypto</text>
+  <text x="690" y="246" text-anchor="middle" font-size="11" fill="#475569">DEK / env · rotation</text>
+  <rect x="470" y="278" width="140" height="64" rx="8" fill="#fff" stroke="#ea580c"/>
+  <text x="540" y="304" text-anchor="middle" font-size="13" font-weight="600">Hash-chained audit</text>
+  <text x="540" y="324" text-anchor="middle" font-size="11" fill="#475569">append-only log</text>
+  <rect x="620" y="278" width="140" height="64" rx="8" fill="#fff" stroke="#ea580c"/>
+  <text x="690" y="304" text-anchor="middle" font-size="13" font-weight="600">Anomaly bridge</text>
+  <text x="690" y="324" text-anchor="middle" font-size="11" fill="#475569">metadata only</text>
+  <rect x="470" y="365" width="290" height="110" rx="8" fill="#fff" stroke="#dc2626"/>
+  <text x="615" y="390" text-anchor="middle" font-size="13" font-weight="700" fill="#991b1b">Server can NOT:</text>
+  <text x="615" y="412" text-anchor="middle" font-size="12" fill="#334155">decrypt zero-knowledge secrets</text>
+  <text x="615" y="432" text-anchor="middle" font-size="12" fill="#334155">unwrap the vault key</text>
+  <text x="615" y="452" text-anchor="middle" font-size="12" fill="#334155">edit the audit log unnoticed</text>
+
+  <!-- RIGHT: data + AI -->
+  <rect x="810" y="80" width="270" height="200" rx="14" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+  <text x="830" y="106" font-size="15" font-weight="700" fill="#1e3a8a">Supabase (PostgreSQL)</text>
+  <text x="830" y="134" font-size="12" fill="#334155">• ciphertext values (zk1:… / v2:…)</text>
+  <text x="830" y="154" font-size="12" fill="#334155">• wrapped data keys (never raw)</text>
+  <text x="830" y="174" font-size="12" fill="#334155">• wrapped vault key per user</text>
+  <text x="830" y="194" font-size="12" fill="#334155">• audit_logs (hash chain, append-only)</text>
+  <text x="830" y="214" font-size="12" fill="#334155">• users · companies · passkeys</text>
+  <text x="830" y="234" font-size="12" fill="#334155">• anomaly flags</text>
+  <text x="830" y="262" font-size="11" fill="#64748b">A DB leak exposes no usable secrets</text>
+
+  <rect x="810" y="310" width="270" height="190" rx="14" fill="#faf5ff" stroke="#9333ea" stroke-width="2"/>
+  <text x="830" y="336" font-size="15" font-weight="700" fill="#581c87">EnvGuard AI (Python)</text>
+  <text x="830" y="362" font-size="12" fill="#334155">Isolation Forest · 15 behavioural features</text>
+  <text x="830" y="382" font-size="12" fill="#334155">Input: user, time, event type,</text>
+  <text x="830" y="400" font-size="12" fill="#334155">environment, IP, status (metadata)</text>
+  <text x="830" y="424" font-size="12" fill="#334155">Output: risk score 0–100</text>
+  <text x="830" y="444" font-size="12" fill="#334155">Flagged → step-up required</text>
+  <text x="830" y="476" font-size="11" fill="#64748b">Never sees secret values or keys</text>
+
+  <!-- arrows -->
+  <line x1="420" y1="160" x2="470" y2="160" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <text x="445" y="150" text-anchor="middle" font-size="10" fill="#475569">HTTPS</text>
+  <line x1="760" y1="230" x2="810" y2="190" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <line x1="760" y1="310" x2="810" y2="370" stroke="#475569" stroke-width="2" marker-end="url(#a)"/>
+  <text x="790" y="352" text-anchor="middle" font-size="10" fill="#475569">metadata</text>
+  <line x1="610" y1="310" x2="810" y2="230" stroke="#475569" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="4 3"/>
+
+  <!-- legend / flow -->
+  <rect x="20" y="525" width="1060" height="95" rx="10" fill="#fff" stroke="#cbd5e1"/>
+  <text x="40" y="552" font-size="14" font-weight="700" fill="#0f172a">Request flow (zero-knowledge environment)</text>
+  <text x="40" y="578" font-size="12" fill="#334155">1  Touch passkey → browser derives KEK (PRF) → unwraps Vault Key → unwraps environment DEK.</text>
+  <text x="40" y="598" font-size="12" fill="#334155">2  Browser encrypts the value (AES-256-GCM) → server stores ciphertext + writes a hash-chained audit entry.</text>
+  <text x="620" y="578" font-size="12" fill="#334155">3  AI scores the event metadata; anomalous → next sensitive action needs step-up.</text>
+  <text x="620" y="598" font-size="12" fill="#334155">4  Reading production always needs a fresh passkey / TOTP / password check.</text>
+</svg>

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 420" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs><marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#475569"/></marker></defs>
+  <rect width="1000" height="420" fill="#f8fafc"/>
+  <text x="500" y="34" text-anchor="middle" font-size="22" font-weight="700" fill="#0f172a">Key hierarchy: why a database leak reveals nothing</text>
+
+  <rect x="30" y="70" width="170" height="90" rx="10" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+  <text x="115" y="100" text-anchor="middle" font-size="14" font-weight="700">Hardware passkey</text>
+  <text x="115" y="120" text-anchor="middle" font-size="11" fill="#475569">WebAuthn PRF secret</text>
+  <text x="115" y="138" text-anchor="middle" font-size="11" fill="#166534">never leaves the device</text>
+
+  <rect x="250" y="70" width="150" height="90" rx="10" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+  <text x="325" y="100" text-anchor="middle" font-size="14" font-weight="700">KEK</text>
+  <text x="325" y="120" text-anchor="middle" font-size="11" fill="#475569">HKDF(PRF output)</text>
+  <text x="325" y="138" text-anchor="middle" font-size="11" fill="#475569">memory only</text>
+
+  <rect x="450" y="70" width="170" height="90" rx="10" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+  <text x="535" y="100" text-anchor="middle" font-size="14" font-weight="700">Vault Key (VK)</text>
+  <text x="535" y="120" text-anchor="middle" font-size="11" fill="#475569">random 256-bit, per user</text>
+  <text x="535" y="138" text-anchor="middle" font-size="11" fill="#475569">stored only WRAPPED by KEK</text>
+
+  <rect x="670" y="70" width="140" height="90" rx="10" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+  <text x="740" y="100" text-anchor="middle" font-size="14" font-weight="700">Env DEK</text>
+  <text x="740" y="120" text-anchor="middle" font-size="11" fill="#475569">one per environment</text>
+  <text x="740" y="138" text-anchor="middle" font-size="11" fill="#475569">wrapped by VK</text>
+
+  <rect x="850" y="70" width="125" height="90" rx="10" fill="#fff" stroke="#16a34a" stroke-width="2"/>
+  <text x="912" y="100" text-anchor="middle" font-size="14" font-weight="700">Secrets</text>
+  <text x="912" y="120" text-anchor="middle" font-size="11" fill="#475569">AES-256-GCM</text>
+  <text x="912" y="138" text-anchor="middle" font-size="11" fill="#475569">zk1:ver:iv:ct</text>
+
+  <g stroke="#475569" stroke-width="2" marker-end="url(#b)">
+    <line x1="200" y1="115" x2="250" y2="115"/><line x1="400" y1="115" x2="450" y2="115"/>
+    <line x1="620" y1="115" x2="670" y2="115"/><line x1="810" y1="115" x2="850" y2="115"/>
+  </g>
+  <text x="225" y="106" text-anchor="middle" font-size="10" fill="#475569">derive</text>
+  <text x="425" y="106" text-anchor="middle" font-size="10" fill="#475569">unwrap</text>
+  <text x="645" y="106" text-anchor="middle" font-size="10" fill="#475569">unwrap</text>
+  <text x="830" y="106" text-anchor="middle" font-size="10" fill="#475569">encrypt</text>
+
+  <rect x="30" y="200" width="945" height="190" rx="12" fill="#fff" stroke="#cbd5e1"/>
+  <text x="50" y="228" font-size="14" font-weight="700" fill="#0f172a">What each compromise exposes</text>
+  <text x="50" y="256" font-size="13" fill="#334155">• Database leak / malicious admin → wrapped keys + ciphertext only → nothing decryptable (needs the passkey).</text>
+  <text x="50" y="280" font-size="13" fill="#334155">• One environment key leaked → only that environment, only until you click “Rotate key” (old key is destroyed).</text>
+  <text x="50" y="304" font-size="13" fill="#334155">• Stolen session cookie → cannot read protected environments without a fresh passkey / TOTP / password (step-up).</text>
+  <text x="50" y="328" font-size="13" fill="#334155">• Ciphertext moved to another environment → AES-GCM binds it to its environment ID, decryption fails.</text>
+  <text x="50" y="352" font-size="13" fill="#334155">• Audit record edited or deleted → hash chain breaks; “Verify” (web) or “envguard audit verify” (CLI) catches it.</text>
+  <text x="50" y="376" font-size="13" fill="#9a3412">• Fallback (no PRF authenticator): VK wrapped by PBKDF2(vault password, 600k iterations) — weaker, clearly labelled.</text>
+</svg>
