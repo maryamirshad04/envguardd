@@ -3,6 +3,16 @@ process.env.CLIENT_URL = 'http://localhost:3000';
 
 jest.mock('../../src/config/supabase');
 jest.mock('../../src/utils/crypto');
+jest.mock('../../src/utils/envelope', () => ({
+  encryptForEnv: jest.fn(),
+  encryptManyForEnv: jest.fn(),
+  decryptForEnv: jest.fn(),
+  rotateEnvironmentKey: jest.fn(),
+  getKeyInfo: jest.fn(),
+}));
+jest.mock('../../src/utils/stepUp', () => ({ enforceStepUp: jest.fn().mockResolvedValue(false) }));
+jest.mock('../../src/utils/audit', () => ({ logAuditEvent: jest.fn() }));
+
 jest.mock('../../src/middleware/auth');
 jest.mock('../../src/utils/logger', () => ({
   info: jest.fn(),
@@ -15,6 +25,7 @@ const request = require('supertest');
 const app = require('../../src/app');
 const supabase = require('../../src/config/supabase');
 const { encrypt, decrypt } = require('../../src/utils/crypto');
+const { decryptForEnv } = require('../../src/utils/envelope');
 const requireAuth = require('../../src/middleware/auth');
 
 describe('Share Routes', () => {
@@ -50,6 +61,7 @@ describe('Share Routes', () => {
     });
 
     encrypt.mockReturnValue('encryptedPayload');
+    decryptForEnv.mockResolvedValue('decrypted');
     decrypt.mockImplementation((data) => {
       if (data === 'encryptedPayload') {
         return JSON.stringify(mockVariables.map(v => ({ key: v.key, value: 'decrypted', is_secret: v.is_secret })));
@@ -238,7 +250,8 @@ describe('Share Routes', () => {
       const chain = chainWith('single', { data: linkData, error: null });
       const updateChain = {
         update: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ error: null }),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockResolvedValue({ data: [{ id: 'link-1' }], error: null }),
       };
       supabase.from
         .mockReturnValueOnce(chain)
@@ -291,7 +304,8 @@ describe('Share Routes', () => {
       const chain = chainWith('single', { data: linkData, error: null });
       const updateChain = {
         update: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ error: null }),
+        eq: jest.fn().mockReturnThis(),
+        select: jest.fn().mockResolvedValue({ data: [{ id: 'link-1' }], error: null }),
       };
       supabase.from
         .mockReturnValueOnce(chain)

@@ -8,7 +8,7 @@ jest.setTimeout(30000);
 const request = require('supertest');
 const app = require('../../src/app');
 const supabase = require('../../src/config/supabase');
-const { encrypt, decrypt } = require('../../src/utils/crypto');
+const { encryptForEnv, encryptManyForEnv, decryptForEnv } = require('../../src/utils/envelope');
 const { sendInviteEmail } = require('../../src/config/mailjet');
 const { generateUniqueSlug } = require('../../src/utils/helpers');
 const requireAuth = require('../../src/middleware/auth');
@@ -16,6 +16,16 @@ const { requireMember, requireAdmin } = require('../../src/middleware/companyAcc
 
 jest.mock('../../src/config/supabase');
 jest.mock('../../src/utils/crypto');
+jest.mock('../../src/utils/envelope', () => ({
+  encryptForEnv: jest.fn(),
+  encryptManyForEnv: jest.fn(),
+  decryptForEnv: jest.fn(),
+  rotateEnvironmentKey: jest.fn(),
+  getKeyInfo: jest.fn(),
+}));
+jest.mock('../../src/utils/stepUp', () => ({ enforceStepUp: jest.fn().mockResolvedValue(false) }));
+jest.mock('../../src/utils/audit', () => ({ logAuditEvent: jest.fn() }));
+
 jest.mock('../../src/config/mailjet');
 jest.mock('../../src/utils/helpers');
 jest.mock('../../src/middleware/auth');
@@ -115,8 +125,12 @@ describe('Companies Routes', () => {
     requireAdmin.mockImplementation((req, res, next) => next());
 
     generateUniqueSlug.mockResolvedValue('test-company');
-    encrypt.mockReturnValue('encrypted_value');
-    decrypt.mockReturnValue('decrypted_value');
+    encryptForEnv.mockResolvedValue({ value_encrypted: 'encrypted_value', key_version: 1 });
+    encryptManyForEnv.mockImplementation(async (envId, values) => ({
+      values: values.map(() => 'encrypted_value'),
+      key_version: 1,
+    }));
+    decryptForEnv.mockResolvedValue('decrypted_value');
     sendInviteEmail.mockResolvedValue({});
   });
 
@@ -512,7 +526,7 @@ describe('Companies Routes', () => {
       expect(res.status).toBe(200);
       expect(res.body.variables).toHaveLength(1);
       expect(res.body.variables[0].key).toBe('DB_URL');
-      expect(decrypt).toHaveBeenCalled();
+      expect(decryptForEnv).toHaveBeenCalled();
     });
   });
 
@@ -545,7 +559,7 @@ describe('Companies Routes', () => {
         .send({ key: 'DB_URL', value: 'postgres://localhost', is_secret: false });
       expect(res.status).toBe(201);
       expect(res.body.variable).toHaveProperty('key', 'DB_URL');
-      expect(encrypt).toHaveBeenCalledWith('postgres://localhost');
+      expect(encryptForEnv).toHaveBeenCalledWith(mockEnvironment.id, 'postgres://localhost');
     });
   });
 
@@ -568,6 +582,7 @@ describe('Companies Routes', () => {
       supabase.from
         .mockReturnValueOnce(projectChain)
         .mockReturnValueOnce(envChain)
+        .mockReturnValueOnce(chainWith('single', { data: { key: 'DB_URL' }, error: null }))
         .mockReturnValueOnce(deleteChain);
 
       const res = await request(app).delete(
@@ -616,7 +631,7 @@ describe('Companies Routes', () => {
         .send({ variables: mockVariables });
       expect(res.status).toBe(201);
       expect(res.body.variables).toHaveLength(2);
-      expect(encrypt).toHaveBeenCalledTimes(2);
+      expect(encryptManyForEnv).toHaveBeenCalledTimes(1);
     });
   });
 });
